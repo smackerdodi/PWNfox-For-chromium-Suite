@@ -1,5 +1,5 @@
 @echo off
-rem Builds pwnfox-for-chromium.jar from src\ with the JDK that ships with Open Suite.
+rem Builds pwnfox-for-chromium-suite.jar from src\ with the JDK that ships with Open Suite.
 rem No other toolchain is needed: the suite's classes are Java 25 and its
 rem runtime includes javac and jar. A JDK older than 25 cannot compile
 rem against them, so use the bundled one.
@@ -23,5 +23,5 @@ if exist build rmdir /s /q build
 "%OSROOT%\runtime\bin\javac.exe" -cp "%OSROOT%\app\*" -d build src\pwnfox\PwnFox.java || exit /b 1
 mkdir build\META-INF\services
 echo pwnfox.PwnFox> build\META-INF\services\opensuite.core.ToolModule
-"%OSROOT%\runtime\bin\jar.exe" --create --file pwnfox-for-chromium.jar -C build .
-echo Built pwnfox-for-chromium.jar
+"%OSROOT%\runtime\bin\jar.exe" --create --file pwnfox-for-chromium-suite.jar -C build .
+echo Built pwnfox-for-chromium-suite.jar

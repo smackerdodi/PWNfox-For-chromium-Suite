@@ -87,10 +87,8 @@ public class PwnFox implements ToolModule {
             }
             if (get("pwnfox.profilesdir") == null) {
                 Path dir = Paths.get(System.getProperty("user.home"), ".PwnChromiumData");
-                if (!Files.exists(dir)) {
-                    Files.createDirectory(dir);
-                    ctx.settings().set("pwnfox.profilesdir", dir.toString());
-                }
+                Files.createDirectories(dir);
+                ctx.settings().set("pwnfox.profilesdir", dir.toString());
             }
         } catch (Exception e) {
             ctx.alert(name(), "error loading preferences: " + e);
@@ -183,25 +181,84 @@ public class PwnFox implements ToolModule {
     }
 
     static boolean isChromiumExecutableValid(String path) {
+        return path != null && !path.isEmpty() && versionOf(path) != null;
+    }
+
+    /**
+     * What the browser at {@code path} answers to {@code --version}, or null when
+     * the path is not an executable Chromium-based browser. The answer is what
+     * tells a branded Google Chrome from Chromium, which is what decides whether
+     * the extensions this tool loads are honoured.
+     */
+    static String versionOf(String path) {
+        if (path == null || path.isEmpty()) return null;
         try {
             Path exe = Paths.get(path);
-            if (!Files.isRegularFile(exe) || !Files.isExecutable(exe)) return false;
+            if (!Files.isRegularFile(exe) || !Files.isExecutable(exe)) return null;
             String name = exe.getFileName().toString().toLowerCase(Locale.ROOT);
-            if (!name.contains("chrom") && !name.contains("burp browser")) return false;
+            if (!name.contains("chrom") && !name.contains("burp browser")) return null;
             String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
-            if (os.contains("win")) return true;
+            if (os.contains("win")) return name;
             Process process = new ProcessBuilder(exe.toString(), "--version").redirectErrorStream(true).start();
             process.getOutputStream().close();
             if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
-                return false;
+                return null;
             }
-            String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
-                    .toLowerCase(Locale.ROOT);
-            return out.contains("chrom") || out.contains("burp browser");
+            String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            String low = out.toLowerCase(Locale.ROOT);
+            return low.contains("chrom") || low.contains("burp browser") ? out : null;
         } catch (Exception e) {
-            return false;
+            return null;
         }
+    }
+
+    /**
+     * A warning to show when the browser ignores {@code --load-extension}, or null
+     * when it honours it. Branded Google Chrome builds stopped loading unpacked
+     * extensions from the command line in Chrome 137: the flag is a no-op there,
+     * so the color header, the proxy settings editor and the theme never load and
+     * nothing the tool is for works. Chromium and Chrome for Testing still honour it.
+     */
+    static String loadExtensionWarning(String path) {
+        String version = versionOf(path);
+        if (version == null) return null;
+        String low = version.toLowerCase(Locale.ROOT);
+        if (!low.startsWith("google chrome") || low.contains("for testing")) return null;
+        int major = majorVersion(version);
+        if (major < 137) return null;
+        return "this is Google Chrome " + major + ", which ignores --load-extension: the color header, "
+                + "the proxy settings editor and the theme will not load in it, so nothing this tool adds to the "
+                + "browser works. Point the browser path at Chromium, Chrome for Testing, or the suite's own "
+                + "browser (locate suite browser) instead.";
+    }
+
+    /** The first number in a version line, or -1 when it has none. */
+    static int majorVersion(String versionLine) {
+        for (String word : versionLine.split("\\s+")) {
+            int dot = word.indexOf('.');
+            String head = dot < 0 ? word : word.substring(0, dot);
+            if (head.isEmpty()) continue;
+            boolean digits = true;
+            for (int i = 0; i < head.length(); i++) if (!Character.isDigit(head.charAt(i))) { digits = false; break; }
+            if (digits) return Integer.parseInt(head);
+        }
+        return -1;
+    }
+
+    /** Why the browser at {@code path} cannot be launched, or null when it can. */
+    static String browserPathProblem(String path) {
+        if (path == null || path.isBlank()) return "no browser executable is set";
+        if (versionOf(path) == null) return "the browser executable is missing, is not executable, or does not answer --version as a Chromium-based browser";
+        return null;
+    }
+
+    /** Why the profile directory at {@code path} cannot be used, or null when it can. */
+    static String profileDirProblem(String path) {
+        if (path == null || path.isBlank()) return "no profile data directory is set";
+        if (!Files.isDirectory(Paths.get(path))) return "the profile data directory does not exist or is not a directory";
+        if (!Files.isWritable(Paths.get(path))) return "the profile data directory is not writable";
+        return null;
     }
 
     final class PwnPanel extends JPanel {
@@ -374,20 +431,27 @@ public class PwnFox implements ToolModule {
             String exe = exePath.getText();
             String profiles = profilesPath.getText();
             verifyAsync(exePath, exeValid -> {
-                if (!exeValid) return;
+                if (!exeValid) { refuse("PwnChromium cannot be launched: " + browserPathProblem(exe) + ".\n" + exe); return; }
                 verifyAsync(profilesPath, profilesValid -> {
-                    if (!profilesValid) return;
+                    if (!profilesValid) { refuse("PwnChromium cannot be launched: " + profileDirProblem(profiles) + ".\n" + profiles); return; }
                     String color = button.getName();
                     String profile = profileName(color);
                     try {
                         Process process = Browser.start(exe, profiles, color.toLowerCase(Locale.ROOT), profile, ctx);
                         ctx.alert(name(), "PwnChromium " + color + " started with PID: " + process.pid());
+                        String warning = loadExtensionWarning(exe);
+                        if (warning != null) ctx.alert(name(), color + ": " + warning);
                     } catch (Exception ex) {
-                        JOptionPane.showMessageDialog(frame(), "an error launching the browser has occurred");
-                        ctx.alert(name(), "launch error: " + ex);
+                        refuse("PwnChromium " + color + " did not start: " + ex + "\n" + exe);
                     }
                 });
             });
+        }
+
+        /** Says why nothing was launched, in the window and in the suite's event log. */
+        private void refuse(String message) {
+            if (ctx != null) ctx.alert(name(), message);
+            JOptionPane.showMessageDialog(frame(), message, name(), JOptionPane.ERROR_MESSAGE);
         }
 
         private void locateSuiteBrowser(JButton button) {
